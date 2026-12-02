@@ -31,36 +31,53 @@ export async function makeArknightsYituliuOperatorSurvey() {
     },
     async (body, now) => {
       const excel = await readData<z.TypeOf<typeof ArknightsKengxxiao>>('arknights-kengxxiao-zh_CN')
-      const rows = unwrapZod(RawShape.safeParse(body.data))
-
-      const data = {
-        result: rows.map((row) => {
-          const char = excel.data.exCharacters[row.charId] ?? excel.data.exPatchCharacters.patchChars[row.charId]
-          if (!char) throw new Error('Cannot find character: ' + row.charId)
-
-          return {
-            charId: row.charId,
-            rarity: parseInt(char.rarity.replace(/^TIER_/, ''), 10),
-            sampleSize: row.sampleSize,
-            own: ratio(row.own, row.sampleSize),
-            elite: item(row.elite, row.own),
-            skill1: item(skillCounts(row.skill1), row.own),
-            skill2: item(skillCounts(row.skill2), row.own),
-            skill3: item(skillCounts(row.skill3), row.own),
-            modX: item(row.modX, row.own),
-            modY: item(row.modY, row.own),
-            modD: item(row.modD, row.own),
-            modA: item(row.modA, row.own),
-            modB: item(row.modB, row.own),
-          }
-        }),
-        userCount: Math.max(...rows.map((row) => row.sampleSize)),
-        updateTime: DateTime.fromJSDate(now, { zone: 'Asia/Shanghai' }).toFormat('yyyy-MM-dd HH:mm:ss'),
-      }
-
-      return [unwrapZod(Shape.safeParse(data)), Shape]
+      const characterOf = (charId: string) =>
+        excel.data.exCharacters[charId] ?? excel.data.exPatchCharacters.patchChars[charId]
+      return [convertSurvey(body.data, characterOf, now), Shape]
     },
   )
+}
+
+export function convertSurvey(
+  raw: unknown,
+  characterOf: (charId: string) => { rarity: string } | undefined,
+  now: Date,
+): z.TypeOf<typeof Shape> {
+  const rows = unwrapZod(RawShape.safeParse(raw)).filter((row) => {
+    // Upstream has listed new operators with owners but a sampleSize of 0. With fewer samples than owners there is no
+    // ownership rate, and failing the whole survey over one operator would hold back every other operator's update,
+    // so such an operator is left out and the app shows it as having no statistics.
+    if (row.sampleSize > 0 && row.own <= row.sampleSize) return true
+    console.warn(`convertSurvey: ${row.charId} has ${row.own} owners in a sample of ${row.sampleSize}; left out`)
+    return false
+  })
+
+  const data = {
+    result: rows.map((row) => {
+      const char = characterOf(row.charId)
+      if (!char) throw new Error('Cannot find character: ' + row.charId)
+
+      return {
+        charId: row.charId,
+        rarity: parseInt(char.rarity.replace(/^TIER_/, ''), 10),
+        sampleSize: row.sampleSize,
+        own: ratio(row.own, row.sampleSize),
+        elite: item(row.elite, row.own),
+        skill1: item(skillCounts(row.skill1), row.own),
+        skill2: item(skillCounts(row.skill2), row.own),
+        skill3: item(skillCounts(row.skill3), row.own),
+        modX: item(row.modX, row.own),
+        modY: item(row.modY, row.own),
+        modD: item(row.modD, row.own),
+        modA: item(row.modA, row.own),
+        modB: item(row.modB, row.own),
+      }
+    }),
+    userCount: Math.max(...rows.map((row) => row.sampleSize)),
+    updateTime: DateTime.fromJSDate(now, { zone: 'Asia/Shanghai' }).toFormat('yyyy-MM-dd HH:mm:ss'),
+  }
+
+  return unwrapZod(Shape.safeParse(data))
 }
 
 function ratio(a: number, b: number) {
@@ -101,7 +118,7 @@ const RawShape = z.array(
   z.object({
     charId: z.string().regex(/^char_\d+_/),
     own: z.number().int().nonnegative(),
-    sampleSize: z.number().int().positive(),
+    sampleSize: z.number().int().nonnegative(),
     elite: RawCounts,
     skill1: RawCounts,
     skill2: RawCounts,
